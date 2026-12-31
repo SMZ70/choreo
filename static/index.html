@@ -8,7 +8,7 @@
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" href="icon.svg" type="image/svg+xml" />
   <link rel="apple-touch-icon" href="icon.svg" />
-  <link rel="stylesheet" href="styles.css?v=12" />
+  <link rel="stylesheet" href="styles.css?v=13" />
 </head>
 <body>
   <div id="app">
@@ -61,13 +61,20 @@
       </div>
 
       <!-- Tags for the item being typed; takes the filter bar's place meanwhile -->
-      <div id="tag-row" class="chip-scroll hidden" role="group" aria-label="Tags for this item"></div>
-      <div id="filter-bar"></div>
+      <div id="tag-row" class="chip-scroll hidden" role="group" aria-label="Date and tags for this item">
+        <span id="tr-days" class="chip-group"></span>
+        <button id="tr-date" class="filter-chip plain new-tag">📅 Date</button>
+        <button id="tr-new" class="filter-chip plain new-tag">＋ Tag</button>
+        <span id="tr-tags" class="chip-group"></span>
+      </div>
+      <div id="filter-bar" class="chip-scroll"></div>
+      <div id="tag-bar" class="chip-scroll hidden"></div>
 
       <ul id="items"></ul>
       <div id="empty-state" class="empty hidden">
         <div class="empty-emoji">🎉</div>
         <p>Nothing here yet. Add your first item above.</p>
+        <button id="empty-template" class="btn-ghost hidden">📋 Use a template</button>
       </div>
     </main>
   </div>
@@ -75,8 +82,11 @@
   <!-- List options popover -->
   <div id="list-menu" class="popover hidden">
     <button data-act="edit">✏️ Edit list</button>
+    <button data-act="bulk">➕ Add several</button>
+    <button data-act="templates">📋 Templates</button>
     <button data-act="tags" id="menu-tags">🏷️ Edit tags</button>
-    <button data-act="clear">🧹 Clear completed</button>
+    <button data-act="history" id="menu-history">🕘 History</button>
+    <button data-act="clear" id="menu-clear">🧹 Clear completed</button>
     <button data-act="delete" class="danger">🗑️ Delete list</button>
   </div>
 
@@ -87,6 +97,7 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script src="app.js?v=12"></script>
+  <script src="app.js?v=13"></script>
+  <script src="planning.js?v=13"></script>
 </body>
 </html>

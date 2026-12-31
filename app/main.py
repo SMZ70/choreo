@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+from datetime import datetime
 from pathlib import Path
+from typing import Annotated
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field
 
 from . import db
 
@@ -100,6 +102,17 @@ class ListPatch(BaseModel):
     archived: int | None = None
 
 
+def _check_due(v: str) -> str:
+    if v:
+        datetime.strptime(v, "%Y-%m-%dT%H:%M" if "T" in v else "%Y-%m-%d")
+    return v
+
+
+# '' (none), 'YYYY-MM-DD' or 'YYYY-MM-DDTHH:MM', in the household's local time
+Due = Annotated[str, Field(pattern=r"^(\d{4}-\d{2}-\d{2}(T\d{2}:\d{2})?)?$"), AfterValidator(_check_due)]
+TagName = Annotated[str, Field(min_length=1, max_length=40)]
+
+
 class ItemCreate(BaseModel):
     text: str = Field(min_length=1, max_length=500)
     note: str = Field(default="", max_length=2000)
@@ -108,6 +121,7 @@ class ItemCreate(BaseModel):
     qty: int = Field(default=1, ge=1, le=9999)
     parent_id: str | None = Field(default=None, max_length=32)
     tags: list[str] = Field(default_factory=list, max_length=50)
+    due: Due = ""
 
 
 class ItemPatch(BaseModel):
@@ -118,7 +132,39 @@ class ItemPatch(BaseModel):
     assignee: str | None = Field(default=None, max_length=40)
     qty: int | None = Field(default=None, ge=1, le=9999)
     tags: list[str] | None = Field(default=None, max_length=50)
+    due: Due | None = None
     by: str = Field(default="", max_length=40)
+
+
+class SubItem(BaseModel):
+    text: str = Field(min_length=1, max_length=500)
+    assignee: str = Field(default="", max_length=40)
+
+
+class BulkItem(ItemCreate):
+    tag_names: list[TagName] = Field(default_factory=list, max_length=20)
+    children: list[SubItem] = Field(default_factory=list, max_length=50)
+
+
+class BulkCreate(BaseModel):
+    items: list[BulkItem] = Field(min_length=1, max_length=300)
+    by: str = Field(default="", max_length=40)
+
+
+class TemplateItem(BaseModel):
+    text: str = Field(min_length=1, max_length=500)
+    note: str = Field(default="", max_length=2000)
+    assignee: str = Field(default="", max_length=40)
+    qty: int = Field(default=1, ge=1, le=9999)
+    tag_names: list[TagName] = Field(default_factory=list, max_length=20)
+    days_before: int = Field(default=0, ge=0, le=60)   # relative to the day the template is used for
+    time: str = Field(default="", pattern=r"^([01]\d:[0-5]\d|2[0-3]:[0-5]\d)?$")
+    children: list[SubItem] = Field(default_factory=list, max_length=50)
+
+
+class TemplateBody(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+    items: list[TemplateItem] = Field(min_length=1, max_length=300)
 
 
 class TagBody(BaseModel):
@@ -169,11 +215,55 @@ async def api_reorder_lists(body: Order) -> dict:
 @app.post("/api/lists/{list_id}/items")
 async def api_create_item(list_id: str, body: ItemCreate) -> dict:
     iid = db.create_item(list_id, body.text.strip(), body.note.strip(), body.by,
-                         body.assignee, body.qty, body.parent_id, body.tags)
+                         body.assignee, body.qty, body.parent_id, body.tags, body.due)
     if iid is None:
         return JSONResponse({"error": "list not found"}, status_code=404)
     await push_state()
     return {"id": iid}
+
+
+@app.post("/api/lists/{list_id}/items/bulk")
+async def api_create_items(list_id: str, body: BulkCreate) -> dict:
+    ids = db.create_items(list_id, [i.model_dump() for i in body.items], body.by)
+    if ids is None:
+        return JSONResponse({"error": "list not found"}, status_code=404)
+    await push_state()
+    return {"ids": ids}
+
+
+@app.get("/api/lists/{list_id}/history")
+def api_history(list_id: str) -> dict:
+    return {"items": db.get_history(list_id)}
+
+
+@app.delete("/api/lists/{list_id}/history")
+async def api_clear_history(list_id: str) -> dict:
+    n = db.clear_history(list_id)
+    await push_state()
+    return {"deleted": n}
+
+
+@app.post("/api/lists/{list_id}/templates")
+async def api_create_template(list_id: str, body: TemplateBody) -> dict:
+    tid = db.create_template(list_id, body.name.strip(), [i.model_dump() for i in body.items])
+    if tid is None:
+        return JSONResponse({"error": "list not found"}, status_code=404)
+    await push_state()
+    return {"id": tid}
+
+
+@app.patch("/api/templates/{template_id}")
+async def api_update_template(template_id: str, body: TemplateBody) -> dict:
+    db.update_template(template_id, body.name.strip(), [i.model_dump() for i in body.items])
+    await push_state()
+    return {"ok": True}
+
+
+@app.delete("/api/templates/{template_id}")
+async def api_delete_template(template_id: str) -> dict:
+    db.delete_template(template_id)
+    await push_state()
+    return {"ok": True}
 
 
 @app.patch("/api/items/{item_id}")

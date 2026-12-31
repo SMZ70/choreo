@@ -11,10 +11,14 @@ installing yet another app with a login.
 
 - Multiple lists, each with its own icon, color, and type
 - Three list types that change how the list behaves:
-  - **Tasks**: assign items to people, filter by who, see who finished what
+  - **Tasks**: assign items to people, set dates and tags, filter by who or by what is
+    due today, and keep finished tasks in a history
   - **Shopping**: quantities per item, optional tags (a store, a type, anything) with
     one-tap filtering, plus a one-tap "shopping mode" for the store
   - **General**: just a plain checklist
+- Add many items at once by pasting or typing one per line
+- Templates: save a set of items you reuse (guests, weekly clean, a recipe) and add it
+  back in one go, for the day you need it
 - Live sync across every open browser (WebSocket)
 - Drag to reorder, inline edit, clear completed
 - Completed items drop into their own collapsible section

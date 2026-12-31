@@ -5,6 +5,7 @@
 // ---------------------------------------------------------------------------
 const State = {
   lists: [],
+  people: [],               // names known to the server
   currentId: localStorage.getItem("checklist.current") || null,
   user: localStorage.getItem("checklist.user") || null,
   filter: "all",            // all | mine | <name> | unassigned
@@ -13,6 +14,8 @@ const State = {
   tagFilter: "all",         // all | none | <tag id>
   addTags: [],              // tag ids for the item being typed
   addTagsTouched: false,    // true once the user picked tags by hand
+  todayOnly: false,         // tasks: show only what is due by today
+  addDue: null,             // due date for the item being typed (null = follow the filter)
   collapseDone: localStorage.getItem("checklist.collapseDone") === "1",
 };
 
@@ -32,8 +35,14 @@ function loadTagFilter(list) {
 }
 function saveTagFilter(listId, val) { localStorage.setItem("checklist.tagfilter." + listId, val); }
 
-// --- Tags: free-form labels (a store, a type, ...) on shopping lists ---
-function usesTags(list) { return !!list && list.kind === "shopping"; }
+// "Today" is remembered too, and drops out once nothing on the list has a date.
+function loadToday(list) {
+  return localStorage.getItem("checklist.today." + list.id) === "1" && list.items.some((i) => !i.done && i.due);
+}
+function saveToday(listId, on) { localStorage.setItem("checklist.today." + listId, on ? "1" : "0"); }
+
+// --- Tags: free-form labels (a store, a room, ...) on shopping and task lists ---
+function usesTags(list) { return !!list && (list.kind === "shopping" || list.kind === "tasks"); }
 function tagsOf(list) { return (list && list.tags) || []; }
 function itemTags(list, it) { return tagsOf(list).filter((t) => (it.tags || []).includes(t.id)); }
 function tagColor(t) { return `--tc:var(--t-${t.color || 0})`; }
@@ -58,15 +67,13 @@ const COLORS = ["indigo","emerald","rose","amber","sky","violet","slate"];
 const AV_PALETTE = ["#4f46e5","#0f9d78","#e2445c","#e08a00","#2f8fd8","#8b5cf6","#d4428a"];
 
 // Everyone the app knows about: the current user plus whoever appears in the
-// data (as assignee, creator, or completer). No names are hard-coded.
+// data (as assignee, creator, or completer), history included.
 function peopleList() {
   const seen = new Set();
   const out = [];
   const add = (n) => { if (n && !seen.has(n)) { seen.add(n); out.push(n); } };
   add(State.user);
-  for (const l of State.lists) for (const it of l.items) {
-    add(it.assignee); add(it.created_by); add(it.done_by);
-  }
+  State.people.forEach(add);
   return out;
 }
 function personColor(name) {
@@ -139,6 +146,7 @@ function setConn(on) {
 
 function setState(data) {
   State.lists = data.lists || [];
+  State.people = data.people || [];
   if (!State.lists.find((l) => l.id === State.currentId)) {
     State.currentId = State.lists[0] ? State.lists[0].id : null;
   }
@@ -161,11 +169,26 @@ function render() {
   renderTagRow();
 }
 
-function itemMatchesTagFilter(it) {
+// Subtasks count under their parent's tags and date unless they have their own.
+function inherited(list, it, field) {
+  if (it[field] && it[field].length) return it[field];
+  const parent = it.parent_id && list.items.find((i) => i.id === it.parent_id);
+  return (parent && parent[field]) || "";
+}
+function isDueToday(list, it) {
+  const due = inherited(list, it, "due");
+  return !!due && due.slice(0, 10) <= isoDay();
+}
+function itemMatchesTagFilter(list, it) {
   const f = State.tagFilter;
   if (f === "all") return true;
-  const own = it.tags || [];
-  return f === "none" ? own.length === 0 : own.includes(f);
+  const own = inherited(list, it, "tags");
+  return f === "none" ? !own.length : own.includes(f);
+}
+function itemVisible(list, it) {
+  if (list.kind === "tasks" && !itemMatchesFilter(it)) return false;
+  if (State.todayOnly && !isDueToday(list, it)) return false;
+  return !usesTags(list) || itemMatchesTagFilter(list, it);
 }
 
 function itemMatchesFilter(it) {
@@ -180,8 +203,6 @@ function renderFilterBar(list) {
   const bar = $("#filter-bar");
   const scroll = bar.scrollLeft;
   bar.innerHTML = "";
-  bar.classList.toggle("chip-scroll", usesTags(list));
-  if (usesTags(list)) { renderTagFilter(bar, list); bar.scrollLeft = scroll; return; }
   // People filters only make sense for task lists.
   if (!list || list.kind !== "tasks") { bar.classList.add("hidden"); return; }
   bar.classList.remove("hidden");
@@ -205,14 +226,30 @@ function renderFilterBar(list) {
     b.onclick = () => { saveFilter(list.id, c.key); State.filter = c.key; render(); };
     bar.appendChild(b);
   });
+  bar.scrollLeft = scroll;
 }
 
-function renderTagFilter(bar, list) {
-  const tags = tagsOf(list);
-  bar.classList.toggle("hidden", tags.length === 0);
-  if (!tags.length) return;
+// Second filter row: "Today" (tasks) and the list's tags.
+function renderTagBar(list) {
+  const bar = $("#tag-bar");
+  const scroll = bar.scrollLeft;
+  bar.innerHTML = "";
+  const isTasks = !!list && list.kind === "tasks";
+  const tags = usesTags(list) ? tagsOf(list) : [];
+  const dated = isTasks && list.items.some((i) => !i.done && i.due);
+  bar.classList.toggle("hidden", !tags.length && !dated);
+  if (!tags.length && !dated) return;
   const active = leavesOf(list).filter((i) => !i.done);
-  const untagged = active.filter((i) => !(i.tags || []).length).length;
+  const tagsIn = (i) => inherited(list, i, "tags");
+  if (dated) {
+    const b = document.createElement("button");
+    const n = active.filter((i) => isDueToday(list, i)).length;
+    b.className = "filter-chip plain" + (State.todayOnly ? " active" : "") + (n || State.todayOnly ? "" : " none-left");
+    b.setAttribute("aria-pressed", State.todayOnly);
+    b.innerHTML = `<span>📅 Today</span><span class="fc-count">${n}</span>`;
+    b.onclick = () => { saveToday(list.id, !State.todayOnly); render(); };
+    bar.appendChild(b);
+  }
   const chip = (key, html, count, style) => {
     const b = document.createElement("button");
     const on = State.tagFilter === key;
@@ -227,9 +264,11 @@ function renderTagFilter(bar, list) {
     };
     bar.appendChild(b);
   };
-  chip("all", "<span>All</span>", active.length);
-  tags.forEach((t) => chip(t.id, tagInner(t), active.filter((i) => (i.tags || []).includes(t.id)).length, tagColor(t)));
-  chip("none", "<span>No tag</span>", untagged);
+  // Task lists already have an "All" chip among the people.
+  if (!isTasks) chip("all", "<span>All</span>", active.length);
+  tags.forEach((t) => chip(t.id, tagInner(t), active.filter((i) => tagsIn(i).includes(t.id)).length, tagColor(t)));
+  if (!isTasks) chip("none", "<span>No tag</span>", active.filter((i) => !tagsIn(i).length).length);
+  bar.scrollLeft = scroll;
 }
 
 // Same key as _text_key() in db.py: ignores case, spacing, letter variants.
@@ -245,6 +284,12 @@ function suggestTags(list, text) {
   return past ? [...past] : [];
 }
 
+// Date for the next item unless the user picks one: today while "Today" is on.
+function nextDue(list) {
+  if (!list || list.kind !== "tasks") return "";
+  return State.addDue !== null ? State.addDue : (State.todayOnly ? isoDay() : "");
+}
+
 // The chip row under the "add" field. Shown only while something is typed.
 function renderTagRow() {
   const row = $("#tag-row");
@@ -254,27 +299,33 @@ function renderTagRow() {
   row.classList.toggle("hidden", !show);
   $("#main").classList.toggle("composing", show);
   if (!show) return;
+  const isTasks = list.kind === "tasks";
   const tags = tagsOf(list);
   State.addTags = State.addTagsTouched
     ? State.addTags.filter((id) => tags.some((t) => t.id === id))
     : suggestTags(list, text);
 
-  let add = row.querySelector(".new-tag");
-  if (!add) {
-    add = document.createElement("button");
-    add.className = "filter-chip plain new-tag";
-    row.prepend(add);
+  const due = nextDue(list);
+  const day = due.slice(0, 10);
+  const setDue = (v) => { State.addDue = v; renderTagRow(); };
+  const setTags = (ids) => { State.addTags = ids; State.addTagsTouched = true; renderTagRow(); };
+  const openDialog = (focusTag) => openItemDialog({
+    title: text, tags: State.addTags, due: isTasks ? nextDue(list) : null, forNewItem: true, focusTag,
+    onChange: (c) => { if (c.tags) setTags(c.tags); if (c.due !== undefined) setDue(c.due); },
+  });
+  $("#tr-days").classList.toggle("hidden", !isTasks);
+  $("#tr-date").classList.toggle("hidden", !isTasks);
+  if (isTasks) {
+    drawPickChips($("#tr-days"), DAY_CHIPS(), [day], (id, on) => setDue(on ? "" : id));
+    const custom = due && (due.length > 10 || !DAY_CHIPS().some((d) => d.id === day));
+    $("#tr-date").textContent = custom ? "📅 " + dueLabel(due) : "📅 Date";
+    $("#tr-date").classList.toggle("active", !!custom);
+    $("#tr-date").onclick = () => openDialog(false);
   }
-  add.textContent = tags.length ? "＋ Tag" : "＋ Tag it: a store, a type…";
-  add.onclick = () => openTagPicker(text, State.addTags, (ids) => {
-    State.addTags = ids;
-    State.addTagsTouched = true;
-    renderTagRow();
-  }, true);
-  drawPickChips(row, tags, State.addTags, (id, on) => {
-    State.addTags = on ? State.addTags.filter((x) => x !== id) : [...State.addTags, id];
-    State.addTagsTouched = true;
-    renderTagRow();
+  $("#tr-new").textContent = tags.length || isTasks ? "＋ Tag" : "＋ Tag it: a store, a type…";
+  $("#tr-new").onclick = () => openDialog(true);
+  drawPickChips($("#tr-tags"), tagOptions(list), State.addTags, (id, on) => {
+    setTags(on ? State.addTags.filter((x) => x !== id) : [...State.addTags, id]);
   });
 }
 
@@ -330,7 +381,7 @@ function renderMain() {
   $("#shop-mode-btn").classList.toggle("on", shopMode);
   $("#item-input").placeholder = isShopping
     ? "Add an item…"
-    : (isTasks ? "Add a task and press Enter…" : "Add an item and press Enter…");
+    : (isTasks ? "Add a task…" : "Add an item…");
   items.classList.toggle("shopping", shopMode);
   items.classList.toggle("flat", !l.items.some((i) => i.parent_id));   // no subtasks, no chevron column
 
@@ -345,13 +396,14 @@ function renderMain() {
 
   State.filter = loadFilter(l.id);
   State.tagFilter = usesTags(l) ? loadTagFilter(l) : "all";
+  State.todayOnly = isTasks && loadToday(l);
   renderFilterBar(l);
+  renderTagBar(l);
 
   // Only top-level items drive the sections. A parent matches the filter if it
   // or any of its children match (children render under it for context).
   const topMatches = (it) => {
-    const matches = isTasks ? itemMatchesFilter : (isShopping ? itemMatchesTagFilter : () => true);
-    return matches(it) || childrenOf(l, it.id).some(matches);
+    return itemVisible(l, it) || childrenOf(l, it.id).some((c) => itemVisible(l, c));
   };
   const top = l.items.filter((i) => !i.parent_id && topMatches(i));
   const active = top.filter((i) => !i.done).sort((a, b) => (a.position || 0) - (b.position || 0));
@@ -362,9 +414,12 @@ function renderMain() {
     const tag = tagsOf(l).find((t) => t.id === State.tagFilter);
     $("#empty-state").querySelector("p").textContent =
       l.items.length === 0 ? "Nothing here yet. Add your first item above."
+      : State.todayOnly ? "Nothing here is due today."
       : tag ? `Nothing tagged \u2068${tag.name}\u2069 yet. Items you add now get this tag.`
             : "No items match this filter.";
   }
+
+  $("#empty-template").classList.toggle("hidden", !(l.items.length === 0 && (l.templates || []).length));
 
   active.forEach((it) => appendItemTree(items, it, l));
 
@@ -504,14 +559,18 @@ function renderItem(it, list) {
     };
     meta.appendChild(chip);
   }
-  if (isShopping && !isParentRow) {
+  if (usesTags(list) && !isChild) {
     const own = itemTags(list, it);
+    const due = isTasks && !it.done ? it.due : "";
     const openPicker = (e) => {
       e.stopPropagation();
-      let queue = Promise.resolve();                 // keep quick toggles in order
-      openTagPicker(it.text, own.map((t) => t.id), (ids) => {
-        queue = queue.then(() => api(`/api/items/${it.id}`, { method: "PATCH", body: JSON.stringify({ tags: ids }) }))
-          .then(refresh).catch(() => toast("Could not save tags"));
+      let queue = Promise.resolve();                 // keep quick changes in order
+      openItemDialog({
+        title: it.text, tags: own.map((t) => t.id), due: isTasks ? it.due || "" : null,
+        onChange: (change) => {
+          queue = queue.then(() => api(`/api/items/${it.id}`, { method: "PATCH", body: JSON.stringify(change) }))
+            .then(refresh).catch(() => toast("Could not save"));
+        },
       });
     };
     const chip = (cls, html, style) => {
@@ -519,11 +578,12 @@ function renderItem(it, list) {
       b.className = cls;
       b.innerHTML = html;
       if (style) b.style.cssText = style;
-      if (!shopMode) { b.title = "Change tags"; b.onclick = openPicker; }
+      if (!shopMode) { b.title = isTasks ? "Change date and tags" : "Change tags"; b.onclick = openPicker; }
       meta.appendChild(b);
     };
+    if (due) chip("tag-chip due-chip" + (isOverdue(due) ? " overdue" : ""), `<span>📅 ${esc(dueLabel(due))}</span>`);
     own.forEach((t) => chip("tag-chip", tagInner(t), tagColor(t)));
-    if (!own.length && !it.done && !shopMode) chip("tag-chip empty-tag", "＋ tag");
+    if (!own.length && !due && !it.done && !shopMode) chip("tag-chip empty-tag", isTasks ? "＋ date, tag" : "＋ tag");
   }
   // "+ subtask" on top-level items of task/general lists.
   if (!isShopping && !isChild) {
@@ -591,6 +651,7 @@ function changeQty(it, delta) {
 function selectList(id) {
   State.currentId = id;
   State.addTagsTouched = false;
+  State.addDue = null;
   localStorage.setItem("checklist.current", id);
   closeSidebar();
   render();
@@ -600,22 +661,25 @@ function addItem() {
   const input = $("#item-input");
   const text = input.value.trim();
   const l = currentList();
-  if (!text || !l) return;
+  if (!l) return;
+  if (!text) { openBulkDialog(); return; }           // nothing typed: offer to add several
   const tags = usesTags(l) ? [...State.addTags] : [];
+  const due = nextDue(l);
   input.value = "";
   input.focus();
   State.addTagsTouched = false;
+  State.addDue = null;
   renderTagRow();
-  const payload = { text, by: State.user || "" };
+  const payload = { text, by: State.user || "", tags, due };
   if (l.kind === "tasks") payload.assignee = State.addAssignee || "";
-  if (l.kind === "shopping") { payload.qty = State.addQty || 1; payload.tags = tags; }
+  if (l.kind === "shopping") payload.qty = State.addQty || 1;
   api(`/api/lists/${l.id}/items`, {
     method: "POST",
     body: JSON.stringify(payload),
   }).then(() => {
     State.addQty = 1;
     updateQtyWidget();
-    if (usesTags(l) && !itemMatchesTagFilter({ tags })) toast("Added. Tap All to see it.");
+    if (!itemVisible(l, payload)) toast("Added. The current filter hides it.");
     return refresh();
   }).catch(() => toast("Could not add item"));
 }
@@ -735,7 +799,11 @@ function openListMenu() {
   const menu = $("#list-menu");
   const btn = $("#list-menu-btn");
   const r = btn.getBoundingClientRect();
-  $("#menu-tags").classList.toggle("hidden", !usesTags(currentList()));
+  const list = currentList();
+  const isTasks = !!list && list.kind === "tasks";
+  $("#menu-tags").classList.toggle("hidden", !usesTags(list));
+  $("#menu-history").classList.toggle("hidden", !isTasks);
+  $("#menu-clear").textContent = isTasks ? "🧹 Move finished to history" : "🧹 Clear completed";
   menu.classList.remove("hidden");
   menu.style.top = r.bottom + 6 + "px";
   menu.style.left = Math.max(8, r.right - menu.offsetWidth) + "px";
@@ -767,41 +835,43 @@ function openPeoplePopover(anchor, current, onPick) {
   peoplePop = pop;
 }
 
-// Toggle chips for tags. Nothing may move or be rebuilt under a finger, so
+// Toggle chips. Nothing may move or be rebuilt under a finger, so
 // chips keep their size when selected and are only rebuilt when the tags change.
-function drawPickChips(box, tags, selected, onToggle) {
-  const sig = JSON.stringify(tags);
+function drawPickChips(box, options, selected, onToggle) {
+  const sig = JSON.stringify(options);
   if (box.dataset.sig !== sig) {
     box.dataset.sig = sig;
-    box.querySelectorAll(".pick").forEach((b) => b.remove());
-    tags.forEach((t) => {
+    box.innerHTML = "";
+    options.forEach((o) => {
       const b = document.createElement("button");
       b.className = "filter-chip pick";
-      b.dataset.tag = t.id;
-      b.style.cssText = tagColor(t);
-      b.innerHTML = tagInner(t);
+      b.dataset.id = o.id;
+      b.style.cssText = o.style;
+      b.innerHTML = o.html;
       box.appendChild(b);
     });
   }
   box.querySelectorAll(".pick").forEach((b) => {
-    const on = selected.includes(b.dataset.tag);
+    const on = selected.includes(b.dataset.id);
     b.classList.toggle("on", on);
     b.setAttribute("aria-pressed", on);
-    b.onclick = () => onToggle(b.dataset.tag, on);
+    b.onclick = () => onToggle(b.dataset.id, on);
   });
 }
 
-// Tag picker for one item. onChange receives all selected ids after a change.
+// Date (tasks) and tags of one item. onChange receives { due } or { tags } with
+// the full new value after every change. Pass due: null to leave dates out.
 let tagPicker = null;      // { refresh } while open
-function openTagPicker(title, current, onChange, forNewItem = false) {
+function openItemDialog({ title, tags, due, onChange, forNewItem = false, focusTag = false }) {
   const listId = currentList().id;
-  let selected = [...current];
+  let selected = [...tags];
   const modal = $("#modal");
   modal.innerHTML = `
     <h2 class="tp-title" dir="auto">${esc(title)}</h2>
-    <div class="tp-chips"></div>
+    ${due !== null ? '<label>When</label><div class="tp-when"></div><label>Tags</label>' : ""}
+    <div class="tp-chips tp-tags"></div>
     <div class="tp-new">
-      <input type="text" maxlength="40" dir="auto" placeholder="New tag: store, type…" aria-label="New tag" enterkeyhint="done" />
+      <input type="text" maxlength="40" dir="auto" placeholder="${due !== null ? "New tag: a room, a topic…" : "New tag: a store, a type…"}" aria-label="New tag" enterkeyhint="done" />
       <button class="tp-add">Add</button>
     </div>
     <div class="modal-actions">
@@ -809,20 +879,21 @@ function openTagPicker(title, current, onChange, forNewItem = false) {
       <button class="primary tp-done">Done</button>
     </div>`;
   const listTags = () => tagsOf(State.lists.find((l) => l.id === listId));
-  const chips = modal.querySelector(".tp-chips");
+  const chips = modal.querySelector(".tp-tags");
   const draw = () => {
     chips.classList.toggle("hidden", !listTags().length);
     modal.querySelector(".tp-manage").classList.toggle("hidden", !listTags().length);
-    drawPickChips(chips, listTags(), selected, (id, on) => {
+    drawPickChips(chips, tagOptions({ tags: listTags() }), selected, (id, on) => {
       selected = on ? selected.filter((x) => x !== id) : [...selected, id];
       draw();
-      onChange(selected);
+      onChange({ tags: selected });
     });
   };
+  if (due !== null) wireWhen(modal.querySelector(".tp-when"), () => due, (v) => { due = v; onChange({ due }); });
   // Tapping a tag while typing must not close the on-screen keyboard.
   chips.onmousedown = (e) => e.preventDefault();
 
-  const input = modal.querySelector("input");
+  const input = modal.querySelector(".tp-new input");
   const close = () => { closeModal(); if (forNewItem) $("#item-input").focus(); };
   const create = () => {
     const name = input.value.trim();
@@ -830,7 +901,7 @@ function openTagPicker(title, current, onChange, forNewItem = false) {
     close();
     createTag(listId, name).then((id) => refresh().then(() => {
       if (!selected.includes(id)) selected = [...selected, id];
-      onChange(selected);
+      onChange({ tags: selected });
     })).catch(() => toast("Could not add tag"));
   };
   modal.querySelector(".tp-add").onclick = create;
@@ -844,7 +915,7 @@ function openTagPicker(title, current, onChange, forNewItem = false) {
   draw();
   showTopModal();
   tagPicker = { refresh: draw };
-  if (forNewItem || !listTags().length) input.focus();
+  if (focusTag || (due === null && !listTags().length)) input.focus();
 }
 
 // A dialog pinned near the top, clear of the on-screen keyboard.
@@ -979,7 +1050,7 @@ function openListModal(existing) {
     modal.querySelectorAll(".color-opt").forEach((x) => x.classList.toggle("sel", x === b));
   };
   const KIND_HINTS = {
-    tasks: "Assign items to people, filter by who, and see who completed what.",
+    tasks: "Assign items to people, set dates and tags, filter by who or by today, and keep a history.",
     shopping: "Add quantities (×2, ×3), tag items by store or type, and switch on Shopping Mode for big one-tap buying.",
     generic: "A plain checklist — just items you tick off. No people, no quantities.",
   };
@@ -1125,9 +1196,19 @@ function init() {
   $("#add-item-btn").onclick = addItem;
   $("#item-input").onkeydown = (e) => { if (e.key === "Enter") addItem(); };
   $("#item-input").oninput = () => {
-    if (!$("#item-input").value.trim()) State.addTagsTouched = false;
+    if (!$("#item-input").value.trim()) { State.addTagsTouched = false; State.addDue = null; }
     renderTagRow();
   };
+  // Pasting several lines offers to add them as separate items.
+  $("#item-input").onpaste = (e) => {
+    const pasted = (e.clipboardData && e.clipboardData.getData("text")) || "";
+    if (parseLines(pasted).length < 2) return;
+    e.preventDefault();
+    openBulkDialog($("#item-input").value + pasted);
+  };
+  $("#empty-template").onclick = openTemplatesDialog;
+  // Coming back to the app: dates may have moved on and the socket may have slept.
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
   // Tapping a tag must not steal focus (and the keyboard) from the text field.
   $("#tag-row").onmousedown = (e) => e.preventDefault();
   $("#add-list-btn").onclick = () => openListModal(null);
@@ -1156,6 +1237,9 @@ function init() {
     closeListMenu();
     if (b.dataset.act === "edit") openListModal(currentList());
     if (b.dataset.act === "tags") openTagsModal();
+    if (b.dataset.act === "bulk") openBulkDialog();
+    if (b.dataset.act === "templates") openTemplatesDialog();
+    if (b.dataset.act === "history") openHistoryDialog();
     if (b.dataset.act === "clear") clearCompleted();
     if (b.dataset.act === "delete") deleteList();
   };
@@ -1176,7 +1260,7 @@ function init() {
   connectWS();
 
   if ("serviceWorker" in navigator) {
-    navigator.serviceWorker.register(BASE + "sw.js?v=12").catch(() => {});
+    navigator.serviceWorker.register(BASE + "sw.js?v=13").catch(() => {});
   }
 }
 
