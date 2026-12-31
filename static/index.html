@@ -8,7 +8,7 @@
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" href="icon.svg" type="image/svg+xml" />
   <link rel="apple-touch-icon" href="icon.svg" />
-  <link rel="stylesheet" href="styles.css?v=10" />
+  <link rel="stylesheet" href="styles.css?v=12" />
 </head>
 <body>
   <div id="app">
@@ -60,6 +60,8 @@
         <button id="add-item-btn" class="primary">Add</button>
       </div>
 
+      <!-- Tags for the item being typed; takes the filter bar's place meanwhile -->
+      <div id="tag-row" class="chip-scroll hidden" role="group" aria-label="Tags for this item"></div>
       <div id="filter-bar"></div>
 
       <ul id="items"></ul>
@@ -73,6 +75,7 @@
   <!-- List options popover -->
   <div id="list-menu" class="popover hidden">
     <button data-act="edit">✏️ Edit list</button>
+    <button data-act="tags" id="menu-tags">🏷️ Edit tags</button>
     <button data-act="clear">🧹 Clear completed</button>
     <button data-act="delete" class="danger">🗑️ Delete list</button>
   </div>
@@ -84,6 +87,6 @@
 
   <div id="toast" class="toast hidden"></div>
 
-  <script src="app.js?v=10"></script>
+  <script src="app.js?v=12"></script>
 </body>
 </html>

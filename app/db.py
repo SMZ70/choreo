@@ -11,6 +11,7 @@ import os
 import sqlite3
 import threading
 import time
+import unicodedata
 import uuid
 from pathlib import Path
 from typing import Any
@@ -58,6 +59,35 @@ CREATE TABLE IF NOT EXISTS items (
 );
 
 CREATE INDEX IF NOT EXISTS idx_items_list ON items(list_id);
+
+-- Free-form labels (a store, a type, ...). They belong to a list and outlive
+-- the items that use them, so clearing bought items keeps the labels around.
+CREATE TABLE IF NOT EXISTS tags (
+    id         TEXT PRIMARY KEY,
+    list_id    TEXT NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
+    name       TEXT NOT NULL,
+    color      INTEGER NOT NULL DEFAULT 0,
+    created_at REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS item_tags (
+    item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    tag_id  TEXT NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+    PRIMARY KEY (item_id, tag_id)
+);
+
+-- Which tags an item text carried last, so a repeat purchase is tagged by
+-- itself even after the bought items were cleared.
+CREATE TABLE IF NOT EXISTS tag_memory (
+    list_id  TEXT NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
+    item_key TEXT NOT NULL,
+    tag_id   TEXT NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+    PRIMARY KEY (list_id, item_key, tag_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_tags_list ON tags(list_id);
+CREATE INDEX IF NOT EXISTS idx_item_tags_tag ON item_tags(tag_id);
+CREATE INDEX IF NOT EXISTS idx_tag_memory_tag ON tag_memory(tag_id);
 """
 
 
@@ -139,12 +169,32 @@ def get_state() -> dict[str, Any]:
             "SELECT i.* FROM items i JOIN lists l ON l.id=i.list_id "
             "WHERE l.archived=0 ORDER BY i.position, i.created_at"
         ).fetchall()]
+        tags = [dict(r) for r in conn.execute(
+            "SELECT id, list_id, name, color FROM tags ORDER BY created_at, id"
+        ).fetchall()]
+        links = conn.execute(
+            "SELECT it.item_id, it.tag_id FROM item_tags it JOIN tags t ON t.id=it.tag_id "
+            "ORDER BY t.created_at, t.id"
+        ).fetchall()
+        remembered = conn.execute("SELECT list_id, item_key, tag_id FROM tag_memory").fetchall()
+    memory: dict[str, dict[str, list[str]]] = {}
+    for r in remembered:
+        memory.setdefault(r["list_id"], {}).setdefault(r["item_key"], []).append(r["tag_id"])
+    tags_by_list: dict[str, list] = {}
+    for t in tags:
+        tags_by_list.setdefault(t.pop("list_id"), []).append(t)
+    tags_by_item: dict[str, list[str]] = {}
+    for r in links:
+        tags_by_item.setdefault(r["item_id"], []).append(r["tag_id"])
     by_list: dict[str, list] = {l["id"]: [] for l in lists}
     for it in items:
         it["done"] = bool(it["done"])
+        it["tags"] = tags_by_item.get(it["id"], [])
         by_list.setdefault(it["list_id"], []).append(it)
     for l in lists:
         l["items"] = by_list.get(l["id"], [])
+        l["tags"] = tags_by_list.get(l["id"], [])
+        l["tag_memory"] = memory.get(l["id"], {})
     return {"lists": lists}
 
 
@@ -193,6 +243,87 @@ def reorder_lists(order: list[str]) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Tag mutations
+# ---------------------------------------------------------------------------
+
+TAG_COLORS = 8  # size of the palette in static/styles.css (--t-0 ... --t-7)
+
+
+def _text_key(name: str) -> str:
+    """Comparison key (textKey() in app.js mirrors it): ignores case, spacing, and Arabic/Persian letter variants."""
+    s = unicodedata.normalize("NFKC", name).casefold()
+    s = s.replace("ي", "ی").replace("ك", "ک").replace("\u200c", "")
+    return "".join(s.split())
+
+
+def _find_tag(conn: sqlite3.Connection, list_id: str, name: str) -> str | None:
+    key = _text_key(name)
+    for r in conn.execute("SELECT id, name FROM tags WHERE list_id=?", (list_id,)).fetchall():
+        if _text_key(r["name"]) == key:
+            return r["id"]
+    return None
+
+
+def create_tag(list_id: str, name: str) -> str | None:
+    """Create a tag, or return the existing one with an equivalent name."""
+    with _LOCK:
+        conn = connect()
+        if not conn.execute("SELECT 1 FROM lists WHERE id=?", (list_id,)).fetchone():
+            return None
+        existing = _find_tag(conn, list_id, name)
+        if existing:
+            return existing
+        used = [r["color"] for r in conn.execute("SELECT color FROM tags WHERE list_id=?", (list_id,)).fetchall()]
+        color = min(range(TAG_COLORS), key=lambda c: (used.count(c), c))
+        tid = new_id()
+        conn.execute(
+            "INSERT INTO tags(id,list_id,name,color,created_at) VALUES(?,?,?,?,?)",
+            (tid, list_id, name, color, _now()),
+        )
+        conn.commit()
+        return tid
+
+
+def rename_tag(tag_id: str, name: str) -> bool:
+    """Rename a tag. False if another tag in the list already has that name."""
+    with _LOCK:
+        conn = connect()
+        row = conn.execute("SELECT list_id FROM tags WHERE id=?", (tag_id,)).fetchone()
+        if not row:
+            return True
+        if _find_tag(conn, row["list_id"], name) not in (None, tag_id):
+            return False
+        conn.execute("UPDATE tags SET name=? WHERE id=?", (name, tag_id))
+        conn.commit()
+        return True
+
+
+def delete_tag(tag_id: str) -> None:
+    """Remove the label only; the items that carried it stay."""
+    with _LOCK:
+        conn = connect()
+        conn.execute("DELETE FROM tags WHERE id=?", (tag_id,))
+        conn.commit()
+
+
+def _set_item_tags(conn: sqlite3.Connection, item_id: str, list_id: str, tag_ids: list[str]) -> None:
+    conn.execute("DELETE FROM item_tags WHERE item_id=?", (item_id,))
+    # Selecting from tags drops ids that are unknown or belong to another list.
+    for tid in dict.fromkeys(tag_ids):
+        conn.execute(
+            "INSERT INTO item_tags(item_id,tag_id) SELECT ?, id FROM tags WHERE id=? AND list_id=?",
+            (item_id, tid, list_id),
+        )
+    text = conn.execute("SELECT text FROM items WHERE id=?", (item_id,)).fetchone()["text"]
+    key = _text_key(text)
+    conn.execute("DELETE FROM tag_memory WHERE list_id=? AND item_key=?", (list_id, key))
+    conn.execute(
+        "INSERT INTO tag_memory(list_id,item_key,tag_id) SELECT ?, ?, tag_id FROM item_tags WHERE item_id=?",
+        (list_id, key, item_id),
+    )
+
+
+# ---------------------------------------------------------------------------
 # Item mutations
 # ---------------------------------------------------------------------------
 
@@ -213,7 +344,8 @@ def _reconcile_parent(conn: sqlite3.Connection, parent_id: str, by: str) -> None
 
 
 def create_item(list_id: str, text: str, note: str, by: str,
-                assignee: str = "", qty: int = 1, parent_id: str | None = None) -> str | None:
+                assignee: str = "", qty: int = 1, parent_id: str | None = None,
+                tags: list[str] | None = None) -> str | None:
     with _LOCK:
         conn = connect()
         exists = conn.execute("SELECT 1 FROM lists WHERE id=?", (list_id,)).fetchone()
@@ -240,6 +372,8 @@ def create_item(list_id: str, text: str, note: str, by: str,
             "VALUES(?,?,?,?,?,?,?,?,?,?)",
             (iid, list_id, text, note, pos, by, assignee, max(1, int(qty)), parent_id, _now()),
         )
+        if tags:
+            _set_item_tags(conn, iid, list_id, tags)
         # A fresh (undone) child reopens a previously-complete parent.
         if parent_id:
             _reconcile_parent(conn, parent_id, by)
@@ -267,6 +401,9 @@ def update_item(item_id: str, fields: dict[str, Any], by: str) -> None:
         if sets:
             cols = ", ".join(f"{k}=?" for k in sets)
             conn.execute(f"UPDATE items SET {cols} WHERE id=?", (*sets.values(), item_id))
+
+        if fields.get("tags") is not None:
+            _set_item_tags(conn, item_id, row["list_id"], fields["tags"])
 
         # Done is handled separately so it can cascade across parent/children.
         if "done" in fields and fields["done"] is not None:

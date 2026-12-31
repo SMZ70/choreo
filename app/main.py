@@ -107,6 +107,7 @@ class ItemCreate(BaseModel):
     assignee: str = Field(default="", max_length=40)
     qty: int = Field(default=1, ge=1, le=9999)
     parent_id: str | None = Field(default=None, max_length=32)
+    tags: list[str] = Field(default_factory=list, max_length=50)
 
 
 class ItemPatch(BaseModel):
@@ -116,7 +117,12 @@ class ItemPatch(BaseModel):
     position: float | None = None
     assignee: str | None = Field(default=None, max_length=40)
     qty: int | None = Field(default=None, ge=1, le=9999)
+    tags: list[str] | None = Field(default=None, max_length=50)
     by: str = Field(default="", max_length=40)
+
+
+class TagBody(BaseModel):
+    name: str = Field(min_length=1, max_length=40)
 
 
 class Order(BaseModel):
@@ -163,7 +169,7 @@ async def api_reorder_lists(body: Order) -> dict:
 @app.post("/api/lists/{list_id}/items")
 async def api_create_item(list_id: str, body: ItemCreate) -> dict:
     iid = db.create_item(list_id, body.text.strip(), body.note.strip(), body.by,
-                         body.assignee, body.qty, body.parent_id)
+                         body.assignee, body.qty, body.parent_id, body.tags)
     if iid is None:
         return JSONResponse({"error": "list not found"}, status_code=404)
     await push_state()
@@ -194,6 +200,36 @@ async def api_clear_completed(list_id: str) -> dict:
 @app.post("/api/lists/{list_id}/items/reorder")
 async def api_reorder_items(list_id: str, body: Order) -> dict:
     db.reorder_items(list_id, body.order)
+    await push_state()
+    return {"ok": True}
+
+
+@app.post("/api/lists/{list_id}/tags")
+async def api_create_tag(list_id: str, body: TagBody) -> dict:
+    name = " ".join(body.name.split())
+    if not name:
+        return JSONResponse({"error": "empty name"}, status_code=422)
+    tid = db.create_tag(list_id, name)
+    if tid is None:
+        return JSONResponse({"error": "list not found"}, status_code=404)
+    await push_state()
+    return {"id": tid}
+
+
+@app.patch("/api/tags/{tag_id}")
+async def api_rename_tag(tag_id: str, body: TagBody) -> dict:
+    name = " ".join(body.name.split())
+    if not name:
+        return JSONResponse({"error": "empty name"}, status_code=422)
+    if not db.rename_tag(tag_id, name):
+        return JSONResponse({"error": "name already used"}, status_code=409)
+    await push_state()
+    return {"ok": True}
+
+
+@app.delete("/api/tags/{tag_id}")
+async def api_delete_tag(tag_id: str) -> dict:
+    db.delete_tag(tag_id)
     await push_state()
     return {"ok": True}
 

@@ -12,7 +12,8 @@ installing yet another app with a login.
 - Multiple lists, each with its own icon, color, and type
 - Three list types that change how the list behaves:
   - **Tasks**: assign items to people, filter by who, see who finished what
-  - **Shopping**: quantities per item, plus a one-tap "shopping mode" for the store
+  - **Shopping**: quantities per item, optional tags (a store, a type, anything) with
+    one-tap filtering, plus a one-tap "shopping mode" for the store
   - **General**: just a plain checklist
 - Live sync across every open browser (WebSocket)
 - Drag to reorder, inline edit, clear completed

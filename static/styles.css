@@ -19,6 +19,10 @@
   --c-sky: #2f8fd8;
   --c-violet: #8b5cf6;
   --c-slate: #64748b;
+
+  /* tag dots, assigned in this order */
+  --t-0: #2f8fd8; --t-1: #0f9d78; --t-2: #e2445c; --t-3: #8b5cf6;
+  --t-4: #e08a00; --t-5: #d4428a; --t-6: #5b6ee8; --t-7: #7c8798;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -129,7 +133,7 @@ body {
 
 #add-item-row { display: flex; gap: 10px; padding: 0 28px 14px; }
 #item-input {
-  flex: 1; padding: 13px 16px; border-radius: 12px; border: 1px solid var(--border);
+  flex: 1; min-width: 0; padding: 13px 16px; border-radius: 12px; border: 1px solid var(--border);
   background: var(--surface); color: var(--text); font-size: 15px; outline: none;
   transition: border-color .15s, box-shadow .15s;
 }
@@ -170,8 +174,8 @@ body {
 .item-text { font-size: 15px; line-height: 1.4; word-break: break-word; cursor: text; }
 .item.done .item-text { text-decoration: line-through; color: var(--text-dim); }
 .item-note { font-size: 13px; color: var(--text-dim); margin-top: 3px; white-space: pre-wrap; word-break: break-word; }
-.item-meta { font-size: 11.5px; color: var(--text-dim); margin-top: 5px; display: flex; gap: 8px; flex-wrap: wrap; }
-.tag { background: var(--surface-2); border-radius: 20px; padding: 1px 8px; }
+.item-meta { font-size: 11.5px; color: var(--text-dim); margin-top: 5px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.tag { background: var(--surface-2); border-radius: 20px; padding: 1px 8px; white-space: nowrap; }
 .item-del { background: none; border: none; color: var(--text-dim); cursor: pointer; font-size: 16px; opacity: 0; transition: opacity .12s; padding: 2px 6px; border-radius: 8px; }
 .item:hover .item-del { opacity: .7; }
 .item-del:hover { opacity: 1; color: var(--danger); background: var(--surface-2); }
@@ -190,7 +194,7 @@ body {
 
 .modal-backdrop {
   position: fixed; inset: 0; background: rgba(15,16,30,.45); backdrop-filter: blur(2px);
-  display: grid; place-items: center; z-index: 100; padding: 20px;
+  display: grid; grid-template-columns: minmax(0, 1fr); place-items: center; z-index: 100; padding: 20px;
 }
 .modal { background: var(--surface); border-radius: 18px; box-shadow: var(--shadow); width: min(420px, 100%); padding: 24px; }
 .modal h2 { margin: 0 0 18px; font-size: 19px; }
@@ -208,6 +212,7 @@ body {
 .kind-opt.sel { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 .kind-hint { font-size: 12.5px; color: var(--text-dim); margin-top: 8px; min-height: 16px; line-height: 1.4; }
 .modal-actions { display: flex; gap: 10px; justify-content: flex-end; margin-top: 24px; }
+.modal-actions .primary { min-height: 42px; }
 .btn-ghost { background: none; border: 1px solid var(--border); color: var(--text); padding: 10px 18px; border-radius: 10px; cursor: pointer; font-size: 14px; }
 .btn-ghost:hover { background: var(--surface-2); }
 .people-grid { display: flex; gap: 10px; flex-wrap: wrap; }
@@ -247,6 +252,66 @@ body {
 .filter-chip:hover { color: var(--text); }
 .filter-chip.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 600; }
 .filter-chip .fc-count { font-size: 11px; opacity: .7; }
+
+/* ---------------- Tags ---------------- */
+.chip-scroll { display: flex; gap: 8px; padding: 0 28px 12px; overflow-x: auto; scrollbar-width: none; flex: none; }
+#filter-bar.chip-scroll { flex-wrap: nowrap; }
+.chip-scroll::-webkit-scrollbar { display: none; }
+.chip-scroll .filter-chip { flex: none; padding: 7px 12px; }
+.filter-chip.none-left { opacity: .6; }
+.chip-scroll .filter-chip.active { font-weight: inherit; }   /* bold would shift its neighbours */
+.composing #filter-bar.chip-scroll { display: none; }
+
+.dot { width: 9px; height: 9px; border-radius: 50%; background: var(--tc, var(--text-dim)); flex: none; }
+/* The dot turns into a check mark of the same size, so chips keep their width. */
+.pick .dot { width: 16px; height: 16px; display: inline-grid; place-items: center; color: #fff; font-size: 11px; font-weight: 700; line-height: 1; }
+.pick.on .dot::after { content: "✓"; }
+.filter-chip.pick.on {
+  border-color: var(--tc); color: var(--text);
+  background: var(--surface-2); background: color-mix(in srgb, var(--tc) 22%, var(--surface));
+}
+.filter-chip.new-tag { border-style: dashed; }
+
+.tag-chip {
+  display: inline-flex; align-items: center; gap: 6px; max-width: 100%;
+  padding: 3px 10px; border-radius: 20px; border: 1px solid transparent;
+  font: inherit; color: var(--text); white-space: nowrap;
+  background: var(--surface-2); background: color-mix(in srgb, var(--tc) 16%, var(--surface));
+}
+.tag-chip > span:last-child { overflow: hidden; text-overflow: ellipsis; }
+button.tag-chip { cursor: pointer; }
+.tag-chip.empty-tag { background: none; color: var(--text-dim); border: 1px dashed var(--border); }
+
+/* Tag picker: big, separated targets in a dialog that never moves */
+.modal-backdrop.top { align-items: start; padding-top: 72px; }
+.top .modal { padding: 20px; }
+.modal .tp-title { margin-bottom: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tp-chips { display: flex; flex-wrap: wrap; gap: 10px; max-height: 200px; overflow-y: auto; margin-bottom: 10px; }
+.tp-chips .pick { min-height: 44px; padding: 0 16px; border-radius: 22px; font-size: 15px; color: var(--text); }
+.tp-new { display: flex; gap: 8px; padding: 6px 0; }
+.tp-new input[type=text] {
+  flex: 1; min-width: 0; width: auto; padding: 11px 13px; border-radius: 10px; border: 1px solid var(--border);
+  background: var(--bg); color: var(--text); font-size: 16px; outline: none;
+}
+.tp-new input[type=text]:focus { border-color: var(--accent); }
+.tp-new .tp-add {
+  flex: none; padding: 0 16px; border: none; border-radius: 10px; background: var(--accent); color: #fff; font-weight: 600; cursor: pointer;
+}
+.top .modal-actions { margin-top: 14px; }
+.modal-actions .tp-manage { margin-right: auto; }
+@media (hover: hover) {
+  button.tag-chip:hover { border-color: var(--tc); }
+  .tag-chip.empty-tag:hover { border-color: var(--accent); color: var(--text); }
+}
+@media (hover: none) {
+  .filter-chip:not(.active):not(.pick):hover { color: var(--text-dim); }
+}
+.modal-hint { color: var(--text-dim); font-size: 14px; margin: -8px 0 14px; }
+.tags-edit { display: flex; flex-direction: column; gap: 8px; max-height: 45dvh; overflow-y: auto; }
+.te-row { display: flex; align-items: center; gap: 10px; }
+.te-row input[type=text] { flex: 1; min-width: 0; }
+.te-del { background: none; border: none; cursor: pointer; font-size: 17px; padding: 8px; border-radius: 9px; }
+.te-del:hover { background: var(--surface-2); }
 
 .assignee-chip {
   display: inline-flex; align-items: center; gap: 5px; background: var(--surface-2);
@@ -305,7 +370,7 @@ body {
 #items.shopping .item { padding: 18px 16px; cursor: pointer; }
 #items.shopping .item .grip,
 #items.shopping .item .item-del,
-#items.shopping .item .item-meta { display: none; }
+#items.shopping .item .item-meta > :not(.tag-chip) { display: none; }
 #items.shopping .item .check { width: 26px; height: 26px; min-width: 26px; }
 #items.shopping .item .item-text { font-size: 17px; }
 #items.shopping .item-qty button { width: 34px; height: 36px; font-size: 18px; }
@@ -317,6 +382,7 @@ body {
   color: var(--text-dim); cursor: pointer; font-size: 15px; border-radius: 8px;
   align-self: center; transition: background .12s, color .12s; user-select: none;
 }
+.flat .twisty { display: none; }
 .item.parent > .twisty:hover { color: var(--accent); background: var(--surface-2); }
 .item.parent > .twisty { color: var(--accent); }
 .twisty > span { display: inline-block; transition: transform .15s; }
@@ -359,10 +425,13 @@ body {
 .only-mobile { display: none; }
 
 @media (max-width: 720px) {
-  #filter-bar { padding: 0 16px 10px; }
+  #filter-bar, .chip-scroll { padding: 0 16px 10px; }
   .shop-mode-btn { padding: 8px 10px; font-size: 13px; }
   .shop-mode-btn .sm-label { display: none; }
   .item.child { margin-left: 22px; }
+  .item { gap: 10px; }
+  .item-meta { gap: 6px; }
+  .tag-chip { padding: 3px 8px; }
 }
 
 /* ---------------- Mobile ---------------- */
