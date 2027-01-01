@@ -1,7 +1,7 @@
 "use strict";
 
 // Planning helpers for lists: due dates, adding many items at once, reusable
-// templates, and the history of finished tasks. Shares globals with app.js.
+// templates, arranging a whole list, and the history of finished tasks. Shares globals with app.js.
 
 // ---------------------------------------------------------------------------
 // Dates. A due value is "", "YYYY-MM-DD" or "YYYY-MM-DDTHH:MM", local time.
@@ -355,6 +355,95 @@ function openTemplateEditor(list, template) {
   draw();
   showTopModal();
   if (!template.name) $("#te-name").focus();
+}
+
+// ---------------------------------------------------------------------------
+// Arrange a whole list: tap the items in the order you want, or sort them
+// ---------------------------------------------------------------------------
+function openArrangeDialog() {
+  const list = currentList();
+  if (!list) return;
+  const isTasks = list.kind === "tasks";
+  let rows = shownIds("root").map((id) => list.items.find((i) => i.id === id)).filter(Boolean);
+  if (rows.length < 2) { toast("Nothing to arrange yet"); return; }
+  let picked = [];
+  const modal = $("#modal");
+  modal.innerHTML = `
+    <h2>Arrange</h2>
+    <p class="modal-hint">Tap the items in the order you want them: first, second, third… The rest stay below.</p>
+    <div class="tp-chips arr-sort"></div>
+    <div class="tpl-items arr-items"></div>
+    <div class="modal-actions">
+      <button class="btn-ghost tp-manage" id="arr-reset">Start over</button>
+      <button class="btn-ghost" id="arr-cancel">Cancel</button>
+      <button class="primary" id="arr-save">Save</button>
+    </div>`;
+  const box = modal.querySelector(".arr-items");
+  const original = [...rows];
+
+  // Rows never move while tapping, only the numbers change.
+  const number = () => {
+    box.querySelectorAll(".arr-row").forEach((r) => {
+      const k = picked.indexOf(r.dataset.id);
+      r.classList.toggle("on", k >= 0);
+      r.querySelector(".arr-no").textContent = k >= 0 ? k + 1 : "";
+    });
+    $("#arr-reset").disabled = !picked.length && rows.every((r, k) => r === original[k]);
+  };
+  const draw = () => {
+    box.innerHTML = "";
+    rows.forEach((i) => {
+      const r = document.createElement("button");
+      r.className = "arr-row";
+      r.dataset.id = i.id;
+      r.innerHTML = `<span class="arr-no"></span><span class="tpl-text" dir="auto">${esc(i.text)}</span>
+        ${isTasks && i.due ? `<small>${esc(dueLabel(i.due))}</small>` : ""}${isTasks && i.assignee ? avatarHTML(i.assignee, "av") : ""}`;
+      r.onclick = () => {
+        picked = picked.includes(i.id) ? picked.filter((x) => x !== i.id) : [...picked, i.id];
+        number();
+      };
+      box.appendChild(r);
+    });
+    box.scrollTop = 0;
+    number();
+  };
+
+  // Stable sorts; items without a value go last.
+  const sortBy = (key) => {
+    const k = new Map(rows.map((i) => [i, key(i)]));
+    rows = [...rows].sort((a, b) => {
+      const x = k.get(a), y = k.get(b);
+      return x === y ? 0 : x === "" ? 1 : y === "" ? -1 : x < y ? -1 : 1;
+    });
+    picked = [];
+    draw();
+  };
+  const people = peopleList();
+  const tags = tagsOf(list);
+  const sorts = [];
+  if (isTasks && rows.some((i) => i.due)) sorts.push(["📅 By date", (i) => i.due || ""]);
+  if (isTasks && rows.some((i) => i.assignee)) sorts.push(["👤 By person", (i) => (i.assignee ? people.indexOf(i.assignee) : "")]);
+  if (rows.some((i) => (i.tags || []).length)) sorts.push(["🏷️ By tag", (i) => { const t = itemTags(list, i)[0]; return t ? tags.indexOf(t) : ""; }]);
+  const bar = modal.querySelector(".arr-sort");
+  bar.classList.toggle("hidden", !sorts.length);
+  sorts.forEach(([label, key]) => {
+    const b = document.createElement("button");
+    b.className = "filter-chip plain";
+    b.textContent = label;
+    b.onclick = () => sortBy(key);
+    bar.appendChild(b);
+  });
+
+  $("#arr-reset").onclick = () => { rows = [...original]; picked = []; draw(); };
+  $("#arr-cancel").onclick = closeModal;
+  $("#arr-save").onclick = () => {
+    closeModal();
+    applyOrder(list.id, "root", [...picked, ...rows.map((i) => i.id).filter((id) => !picked.includes(id))]);
+    $("#items").scrollTop = 0;
+    toast("Order saved");
+  };
+  draw();
+  showTopModal();
 }
 
 // ---------------------------------------------------------------------------

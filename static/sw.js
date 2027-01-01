@@ -2,8 +2,8 @@
 // stale app shell, with a cache fallback for offline viewing. API and
 // WebSocket traffic are never cached. Paths are relative to the SW scope so
 // the app works whether it's served at "/" or under a long sub-path.
-const CACHE = "checklist-v13";
-const SHELL = ["./", "index.html", "styles.css", "app.js", "planning.js", "icon.svg", "manifest.webmanifest"];
+const CACHE = "checklist-v14";
+const SHELL = ["./", "index.html", "styles.css", "app.js", "planning.js", "sortable.js", "icon.svg", "manifest.webmanifest"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

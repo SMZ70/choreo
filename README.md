@@ -20,7 +20,9 @@ installing yet another app with a login.
 - Templates: save a set of items you reuse (guests, weekly clean, a recipe) and add it
   back in one go, for the day you need it
 - Live sync across every open browser (WebSocket)
-- Drag to reorder, inline edit, clear completed
+- Reordering made for phones: drag by a handle or a long press, jump to top or bottom,
+  sort by date, person or tag, or just tap the items in the order you want
+- Inline edit, clear completed
 - Completed items drop into their own collapsible section
 - Works with mixed right-to-left and left-to-right text
 - Installable as a PWA, responsive, automatic light and dark themes

@@ -145,6 +145,8 @@ function setConn(on) {
 }
 
 function setState(data) {
+  // Rebuilding rows under a finger would kill the drag; wait for the drop.
+  if (Sorter.busy) { Sorter.whenIdle(() => setState(data)); return; }
   State.lists = data.lists || [];
   State.people = data.people || [];
   if (!State.lists.find((l) => l.id === State.currentId)) {
@@ -336,22 +338,23 @@ function renderNav() {
     const open = leavesOf(l).filter((i) => !i.done).length;
     const btn = document.createElement("button");
     btn.className = "list-link" + (l.id === State.currentId ? " active" : "");
-    btn.draggable = true;
     btn.dataset.id = l.id;
     btn.innerHTML = `<span class="ll-emoji">${esc(l.emoji)}</span>
       <span class="ll-name" dir="auto">${esc(l.name)}</span>
       <span class="ll-count">${open}</span>`;
     btn.onclick = () => selectList(l.id);
-    attachListDrag(btn);
     nav.appendChild(btn);
   });
 }
 
+let renderedView = "";      // list and filters currently on screen
 function renderMain() {
   const l = currentList();
   const nameEl = $("#list-name");
   const emojiEl = $("#list-emoji");
   const items = $("#items");
+  // Emptying the list resets its scroll position, so put it back afterwards.
+  const scroll = items.scrollTop;
   items.innerHTML = "";
 
   if (!l) {
@@ -437,6 +440,9 @@ function renderMain() {
       done.forEach((it) => appendItemTree(items, it, l));
     }
   }
+  const view = [l.id, State.filter, State.tagFilter, State.todayOnly].join("|");
+  items.scrollTop = view === renderedView ? scroll : 0;     // another list or filter starts at the top
+  renderedView = view;
 }
 
 // Which parent currently has its inline "add subtask" input open (null = none).
@@ -493,7 +499,6 @@ function renderItem(it, list) {
   li.className = "item" + (it.done ? " done" : "") + (isChild ? " child" : "") + (isParentRow ? " parent" : "");
   li.dataset.id = it.id;
   li.dataset.parent = it.parent_id || "root";
-  li.draggable = !it.done && !shopMode;
 
   // Chevron to collapse/expand a parent; a spacer keeps leaf rows aligned.
   const chevron = document.createElement("span");
@@ -505,10 +510,13 @@ function renderItem(it, list) {
     chevron.onclick = (e) => { e.stopPropagation(); setCollapsed(it.id, !isCollapsed(it.id)); render(); };
   }
 
-  const grip = document.createElement("span");
+  // Drag handle; a plain tap opens the quick moves.
+  const grip = document.createElement("button");
   grip.className = "grip";
-  grip.textContent = it.done ? "" : "⠿";
+  grip.setAttribute("aria-label", "Move");
+  grip.title = "Drag to move";
   grip.style.visibility = it.done ? "hidden" : "visible";
+  grip.onclick = (e) => { e.stopPropagation(); openMoveMenu(grip, it, list); };
 
   const cb = document.createElement("input");
   cb.type = "checkbox";
@@ -567,6 +575,11 @@ function renderItem(it, list) {
       let queue = Promise.resolve();                 // keep quick changes in order
       openItemDialog({
         title: it.text, tags: own.map((t) => t.id), due: isTasks ? it.due || "" : null,
+        onDelete: () => {
+          if (!confirm(isParentRow ? `Delete "${it.text}" and its ${kids.length} subtask(s)?` : `Delete "${it.text}"?`)) return;
+          closeModal();
+          deleteItem(it);
+        },
         onChange: (change) => {
           queue = queue.then(() => api(`/api/items/${it.id}`, { method: "PATCH", body: JSON.stringify(change) }))
             .then(refresh).catch(() => toast("Could not save"));
@@ -578,7 +591,11 @@ function renderItem(it, list) {
       b.className = cls;
       b.innerHTML = html;
       if (style) b.style.cssText = style;
-      if (!shopMode) { b.title = isTasks ? "Change date and tags" : "Change tags"; b.onclick = openPicker; }
+      if (!shopMode) {
+        b.title = isTasks ? "Change date and tags" : "Change tags";
+        b.onclick = openPicker;
+        li.classList.add("has-dialog");              // deleting lives there on touch screens
+      }
       meta.appendChild(b);
     };
     if (due) chip("tag-chip due-chip" + (isOverdue(due) ? " overdue" : ""), `<span>📅 ${esc(dueLabel(due))}</span>`);
@@ -632,8 +649,6 @@ function renderItem(it, list) {
     // Whole row is one big tap target; checkbox is just an indicator.
     cb.style.pointerEvents = "none";
     li.onclick = () => toggleItem(it, !it.done);
-  } else {
-    attachItemDrag(li, list);
   }
   return li;
 }
@@ -735,61 +750,93 @@ function deleteList() {
 }
 
 // ---------------------------------------------------------------------------
-// Drag & drop — items
+// Ordering
 // ---------------------------------------------------------------------------
-let dragEl = null;
-function attachItemDrag(li, list) {
-  li.addEventListener("dragstart", (e) => { dragEl = li; li.classList.add("dragging"); e.dataTransfer.effectAllowed = "move"; });
-  li.addEventListener("dragend", () => {
-    li.classList.remove("dragging");
-    $$(".item").forEach((x) => x.classList.remove("drop-before"));
-    // Reorder only within the same sibling scope (same parent, or top-level).
-    const scope = li.dataset.parent;
-    const shown = $$(`#items .item[data-parent="${scope}"]:not(.done)`).map((x) => x.dataset.id);
-    // Items hidden by a filter keep their slots; only the visible ones trade places.
-    const visible = new Set(shown);
-    const next = [...shown];
-    const order = list.items
-      .filter((i) => !i.done && (i.parent_id || "root") === scope)
-      .sort((a, b) => (a.position || 0) - (b.position || 0))
-      .map((i) => (visible.has(i.id) ? next.shift() : i.id));
-    api(`/api/lists/${list.id}/items/reorder`, { method: "POST", body: JSON.stringify({ order }) })
-      .then(refresh).catch(() => {});
-    dragEl = null;
+// Save a new order for the open items of one scope ("root" or a parent's id).
+// `shown` holds the visible ones; items hidden by a filter keep their slots.
+function applyOrder(listId, scope, shown) {
+  const list = State.lists.find((l) => l.id === listId);
+  if (!list) return;
+  const open = list.items
+    .filter((i) => !i.done && (i.parent_id || "root") === scope)
+    .sort((a, b) => (a.position || 0) - (b.position || 0));
+  const known = new Set(open.map((i) => i.id));
+  const next = shown.filter((id) => known.has(id));
+  const visible = new Set(next);
+  const order = open.map((i) => (visible.has(i.id) ? next.shift() : i.id));
+  // Show it right away, then tell the server.
+  const byId = new Map(open.map((i) => [i.id, i]));
+  order.forEach((id, k) => { byId.get(id).position = k; });
+  render();
+  api(`/api/lists/${listId}/items/reorder`, { method: "POST", body: JSON.stringify({ order }) })
+    .catch(() => toast("Could not save the order")).then(refresh);
+}
+
+// Open top-level rows as currently shown, or the siblings of a subtask.
+function shownIds(scope) {
+  return $$(`#items .item[data-parent="${scope}"]:not(.done)`).map((x) => x.dataset.id).filter(Boolean);
+}
+
+// After a move, keep the row where the eye is and let it flash once.
+function revealItem(id, top = null) {
+  const row = $(`#items .item[data-id="${id}"]`);
+  if (!row) return;
+  const box = $("#items");
+  if (top !== null) box.scrollTop += row.getBoundingClientRect().top - top;
+  else row.scrollIntoView({ block: "center" });
+  row.classList.add("moved");
+  setTimeout(() => row.classList.remove("moved"), 900);
+}
+
+function initSorting() {
+  makeSortable($("#items"), {
+    rows: ".item",
+    handle: ".grip",
+    scope: (row) => row.dataset.parent,
+    enabled: (row) => !row.classList.contains("done") && !$("#items").classList.contains("shopping"),
+    onDrop: (ids, id, top, changed) => {
+      const list = currentList();
+      const item = list && list.items.find((i) => i.id === id);
+      if (changed && item) applyOrder(list.id, item.parent_id || "root", ids);
+      revealItem(id, top);
+    },
   });
-  li.addEventListener("dragover", (e) => {
-    e.preventDefault();
-    if (!dragEl || dragEl === li) return;
-    if (li.dataset.parent !== dragEl.dataset.parent) return;  // don't cross scopes
-    const box = li.getBoundingClientRect();
-    const before = e.clientY < box.top + box.height / 2;
-    $$(".item").forEach((x) => x.classList.remove("drop-before"));
-    if (before) { li.classList.add("drop-before"); li.parentNode.insertBefore(dragEl, li); }
-    else { li.parentNode.insertBefore(dragEl, li.nextSibling); }
+  makeSortable($("#list-nav"), {
+    rows: ".list-link",
+    onDrop: (ids, id, top, changed) => {
+      if (!changed) return;
+      State.lists.sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id));
+      renderNav();
+      api("/api/lists/reorder", { method: "POST", body: JSON.stringify({ order: ids }) }).catch(() => {}).then(refresh);
+    },
   });
 }
 
-// ---------------------------------------------------------------------------
-// Drag & drop — lists
-// ---------------------------------------------------------------------------
-let dragList = null;
-function attachListDrag(btn) {
-  btn.addEventListener("dragstart", (e) => { dragList = btn; btn.classList.add("dragging"); e.dataTransfer.effectAllowed = "move"; });
-  btn.addEventListener("dragend", () => {
-    btn.classList.remove("dragging");
-    $$(".list-link").forEach((x) => x.classList.remove("drop-before"));
-    const order = $$("#list-nav .list-link").map((x) => x.dataset.id);
-    api("/api/lists/reorder", { method: "POST", body: JSON.stringify({ order }) }).then(refresh).catch(() => {});
-    dragList = null;
-  });
-  btn.addEventListener("dragover", (e) => {
-    e.preventDefault();
-    if (!dragList || dragList === btn) return;
-    const box = btn.getBoundingClientRect();
-    const before = e.clientY < box.top + box.height / 2;
-    if (before) btn.parentNode.insertBefore(dragList, btn);
-    else btn.parentNode.insertBefore(dragList, btn.nextSibling);
-  });
+// Quick moves for a tap on the handle.
+function openMoveMenu(anchor, it, list) {
+  closePeoplePopover();
+  const scope = it.parent_id || "root";
+  const ids = shownIds(scope);
+  const at = ids.indexOf(it.id);
+  const pop = document.createElement("div");
+  pop.className = "popover people-pop";
+  const add = (label, run, off) => {
+    const b = document.createElement("button");
+    b.textContent = label;
+    b.disabled = !!off;
+    b.onclick = (e) => { e.stopPropagation(); closePeoplePopover(); run(); };
+    pop.appendChild(b);
+  };
+  const moveTo = (k) => {
+    const next = ids.filter((id) => id !== it.id);
+    next.splice(k, 0, it.id);
+    applyOrder(list.id, scope, next);
+    revealItem(it.id);
+  };
+  add("⤒ Move to top", () => moveTo(0), at <= 0);
+  add("⤓ Move to bottom", () => moveTo(ids.length - 1), at === ids.length - 1);
+  if (scope === "root") add("⇅ Arrange the list…", openArrangeDialog);
+  showPopover(pop, anchor);
 }
 
 // ---------------------------------------------------------------------------
@@ -824,6 +871,9 @@ function openPeoplePopover(anchor, current, onPick) {
     b.onclick = (e) => { e.stopPropagation(); closePeoplePopover(); onPick(o.name); };
     pop.appendChild(b);
   });
+  showPopover(pop, anchor);
+}
+function showPopover(pop, anchor) {
   document.body.appendChild(pop);
   const r = anchor.getBoundingClientRect();
   let left = r.left;
@@ -862,7 +912,7 @@ function drawPickChips(box, options, selected, onToggle) {
 // Date (tasks) and tags of one item. onChange receives { due } or { tags } with
 // the full new value after every change. Pass due: null to leave dates out.
 let tagPicker = null;      // { refresh } while open
-function openItemDialog({ title, tags, due, onChange, forNewItem = false, focusTag = false }) {
+function openItemDialog({ title, tags, due, onChange, onDelete = null, forNewItem = false, focusTag = false }) {
   const listId = currentList().id;
   let selected = [...tags];
   const modal = $("#modal");
@@ -875,6 +925,7 @@ function openItemDialog({ title, tags, due, onChange, forNewItem = false, focusT
       <button class="tp-add">Add</button>
     </div>
     <div class="modal-actions">
+      ${onDelete ? '<button class="btn-ghost danger tp-delete">Delete</button>' : ""}
       <button class="btn-ghost tp-manage">Edit tags</button>
       <button class="primary tp-done">Done</button>
     </div>`;
@@ -911,6 +962,7 @@ function openItemDialog({ title, tags, due, onChange, forNewItem = false, focusT
   };
   modal.querySelector(".tp-done").onclick = () => { if (input.value.trim()) create(); else close(); };
   modal.querySelector(".tp-manage").onclick = openTagsModal;
+  if (onDelete) modal.querySelector(".tp-delete").onclick = onDelete;
 
   draw();
   showTopModal();
@@ -1193,6 +1245,7 @@ function applyIdentityAliases() {
 function init() {
   updateWho();
   applyIdentityAliases();
+  initSorting();
   $("#add-item-btn").onclick = addItem;
   $("#item-input").onkeydown = (e) => { if (e.key === "Enter") addItem(); };
   $("#item-input").oninput = () => {
@@ -1238,6 +1291,7 @@ function init() {
     if (b.dataset.act === "edit") openListModal(currentList());
     if (b.dataset.act === "tags") openTagsModal();
     if (b.dataset.act === "bulk") openBulkDialog();
+    if (b.dataset.act === "arrange") openArrangeDialog();
     if (b.dataset.act === "templates") openTemplatesDialog();
     if (b.dataset.act === "history") openHistoryDialog();
     if (b.dataset.act === "clear") clearCompleted();
@@ -1245,7 +1299,7 @@ function init() {
   };
   document.addEventListener("click", (e) => {
     if (!e.target.closest("#list-menu") && !e.target.closest("#list-menu-btn")) closeListMenu();
-    if (!e.target.closest(".people-pop") && !e.target.closest(".assignee-chip") && !e.target.closest("#assign-btn")) closePeoplePopover();
+    if (!e.target.closest(".people-pop") && !e.target.closest(".assignee-chip") && !e.target.closest("#assign-btn") && !e.target.closest(".grip")) closePeoplePopover();
     // Tapping away from an open "add subtask" box closes it.
     if (addSubtaskFor && !e.target.closest(".subtask-input-row") && !e.target.closest(".add-sub")) {
       addSubtaskFor = null;
@@ -1260,7 +1314,7 @@ function init() {
   connectWS();
 
   if ("serviceWorker" in navigator) {
-    navigator.serviceWorker.register(BASE + "sw.js?v=13").catch(() => {});
+    navigator.serviceWorker.register(BASE + "sw.js?v=14").catch(() => {});
   }
 }
 
