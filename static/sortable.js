@@ -2,8 +2,10 @@
 
 // Drag to reorder that works the same with a finger and a mouse.
 //
-// - On the handle a drag starts at once; elsewhere on a row after a short
-//   press (touch) or as soon as the mouse moves.
+// - With a handle, only the handle drags; the rest of the row is free for
+//   scrolling and tapping. Without one, the whole row drags.
+// - A mouse drags as soon as it moves. A finger has to rest for a moment first:
+//   a swipe that happens to start on a handle is a scroll, not a move.
 // - While dragging, the list shrinks to one line per row (class "sorting"), so
 //   far more of it is in reach, and the grabbed row stays under the finger.
 // - Near an edge the list scrolls by itself, faster the closer you get.
@@ -15,6 +17,9 @@ const Sorter = {
   busy: false,
   endedAt: -1e9,   // when the last drag was dropped
   waiting: null,
+  dragging: false,
+  // touchmove listener (not passive) for handles: stops scrolling once lifted
+  holdStill: (e) => { if (Sorter.dragging && e.cancelable) e.preventDefault(); },
   whenIdle(fn) { if (this.busy) this.waiting = fn; else fn(); },
   release() {
     this.busy = false;
@@ -26,13 +31,13 @@ const Sorter = {
 
 // options:
 //   rows      selector of a row; every sortable row has data-id
-//   handle    selector of the drag handle inside a row (optional)
+//   handle    selector of the drag handle inside a row; leave out to drag whole rows
 //   scope     (row) => key; a row only moves among rows with the same key
 //   enabled   (row) => can it be moved right now
 //   onDrop    (ids, id, top) => void; ids of the scope in their new order, the
 //             moved one, and where on screen it was dropped
 function makeSortable(scroller, options) {
-  const HOLD = 320, HANDLE_HOLD = 180, EDGE = 70, TOP_SPEED = 1.1;   // ms, ms, px, px per ms
+  const HOLD = 320, HANDLE_HOLD = 240, EDGE = 70, TOP_SPEED = 1.1;   // ms, ms, px, px per ms
   const scope = options.scope || (() => "");
   const enabled = options.enabled || (() => true);
   let press = null;    // finger is down, not dragging yet
@@ -46,18 +51,18 @@ function makeSortable(scroller, options) {
     const row = e.target.closest(options.rows);
     if (!row || !scroller.contains(row) || !sortable(row)) return;
     const onHandle = !!(options.handle && e.target.closest(options.handle));
-    const control = e.target.closest("button, input, select, textarea, a");
-    if (!onHandle && control && control !== row) return;
+    if (options.handle && !onHandle) return;
     press = { row, onHandle, pointer: e.pointerId, touch: e.pointerType !== "mouse", x: e.clientX, y: e.clientY };
     Sorter.busy = true;
-    if (onHandle || press.touch) press.timer = setTimeout(begin, onHandle ? HANDLE_HOLD : HOLD);
+    if (press.touch) press.timer = setTimeout(begin, onHandle ? HANDLE_HOLD : HOLD);
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
     window.addEventListener("pointercancel", cancel);
   });
 
-  // Without this the browser would start scrolling under a pressed-and-held row.
-  scroller.addEventListener("touchmove", (e) => { if (drag && e.cancelable) e.preventDefault(); }, { passive: false });
+  // Without this the browser would scroll under a lifted row. With handles the
+  // listener goes on each handle instead, which keeps normal scrolling fast.
+  if (!options.handle) scroller.addEventListener("touchmove", Sorter.holdStill, { passive: false });
   scroller.addEventListener("contextmenu", (e) => { if (drag || (press && press.touch)) e.preventDefault(); });
   // The release after a drag is not a tap.
   scroller.addEventListener("click", (e) => {
@@ -72,9 +77,8 @@ function makeSortable(scroller, options) {
     if (!press || e.pointerId !== press.pointer) return;
     const far = Math.hypot(e.clientX - press.x, e.clientY - press.y);
     press.lastY = e.clientY;
-    if (press.onHandle) { if (far > 4) begin(); }
-    else if (press.touch) { if (far > 9) dropPress(); }   // that is a scroll
-    else if (far > 5) begin();
+    if (press.touch) { if (far > 8) dropPress(); }   // moved before the hold was over: a scroll
+    else if (far > 4) begin();
   }
   function up(e) {
     if (drag && e.pointerId === drag.pointer) finish(true);
@@ -104,6 +108,7 @@ function makeSortable(scroller, options) {
     const y = press.lastY || press.y;
     clearTimeout(press.timer);
     press = null;
+    Sorter.dragging = true;
     window.addEventListener("keydown", key);
     const group = scope(row);
     const rows = [...scroller.querySelectorAll(options.rows)].filter((r) => sortable(r) && scope(r) === group);
@@ -166,6 +171,7 @@ function makeSortable(scroller, options) {
     const d = drag;
     if (!d || d.done) return;
     d.done = true;
+    Sorter.dragging = false;
     unlisten();
     if (commit) place();
     const to = commit ? d.to : d.from;

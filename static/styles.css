@@ -154,8 +154,9 @@ body {
 .grip {
   flex: none; width: 30px; height: 30px; margin: -3px -6px -3px -8px; padding: 4.5px 8px; border: none; border-radius: 9px;
   background: radial-gradient(circle, currentColor 1.5px, transparent 2px) 0 0 / 7px 7px repeat content-box;
-  color: var(--text-dim); opacity: .55; cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none;
+  color: var(--text-dim); opacity: .55; cursor: grab; touch-action: pan-y; user-select: none; -webkit-user-select: none;
 }
+.grip:active { color: var(--accent); opacity: 1; }
 .grip:focus-visible { outline: 2px solid var(--accent); opacity: 1; }
 @media (hover: hover) { .grip:hover { opacity: 1; } }
 
@@ -180,9 +181,9 @@ body {
 @keyframes moved { 0%, 40% { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); } }
 @media (prefers-reduced-motion: reduce) { .sorting .item, .sorting .list-link, .item.moved { transition: none !important; animation: none; } }
 
-/* Touch: the handle sits under the right thumb, away from the checkbox. A long
-   press lifts a row, so its text is not selectable. Rows with a dialog delete
-   from there instead of through a hover-only button. */
+/* Touch: the handle sits under the right thumb, away from the checkbox. Text is
+   not selectable, so a slow scroll does not select it. Rows with a dialog
+   delete from there instead of through a hover-only button. */
 @media (hover: none) {
   .item, .list-link { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
   .item .grip { order: 9; width: 44px; height: 44px; margin: -8px -10px -8px -6px; padding: 11.5px 15px; align-self: center; opacity: .8; }
@@ -257,6 +258,10 @@ body {
   position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);
   background: var(--text); color: var(--bg); padding: 11px 18px; border-radius: 12px;
   font-size: 14px; box-shadow: var(--shadow); z-index: 200; transition: opacity .2s, transform .2s;
+}
+.toast button {
+  margin: -6px -8px -6px 14px; padding: 8px 12px; border: none; border-radius: 9px; background: none;
+  color: inherit; font: inherit; font-weight: 700; text-decoration: underline; cursor: pointer;
 }
 .toast.hidden { opacity: 0; pointer-events: none; transform: translateX(-50%) translateY(8px); }
 

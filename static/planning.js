@@ -438,9 +438,8 @@ function openArrangeDialog() {
   $("#arr-cancel").onclick = closeModal;
   $("#arr-save").onclick = () => {
     closeModal();
-    applyOrder(list.id, "root", [...picked, ...rows.map((i) => i.id).filter((id) => !picked.includes(id))]);
+    applyOrder(list.id, "root", [...picked, ...rows.map((i) => i.id).filter((id) => !picked.includes(id))], "Order saved");
     $("#items").scrollTop = 0;
-    toast("Order saved");
   };
   draw();
   showTopModal();

@@ -514,9 +514,10 @@ function renderItem(it, list) {
   const grip = document.createElement("button");
   grip.className = "grip";
   grip.setAttribute("aria-label", "Move");
-  grip.title = "Drag to move";
+  grip.title = "Hold and drag to move";
   grip.style.visibility = it.done ? "hidden" : "visible";
   grip.onclick = (e) => { e.stopPropagation(); openMoveMenu(grip, it, list); };
+  grip.addEventListener("touchmove", Sorter.holdStill, { passive: false });
 
   const cb = document.createElement("input");
   cb.type = "checkbox";
@@ -754,7 +755,8 @@ function deleteList() {
 // ---------------------------------------------------------------------------
 // Save a new order for the open items of one scope ("root" or a parent's id).
 // `shown` holds the visible ones; items hidden by a filter keep their slots.
-function applyOrder(listId, scope, shown) {
+// `message` is shown with an Undo button; pass "" to skip it.
+function applyOrder(listId, scope, shown, message = "Moved") {
   const list = State.lists.find((l) => l.id === listId);
   if (!list) return;
   const open = list.items
@@ -763,13 +765,17 @@ function applyOrder(listId, scope, shown) {
   const known = new Set(open.map((i) => i.id));
   const next = shown.filter((id) => known.has(id));
   const visible = new Set(next);
-  const order = open.map((i) => (visible.has(i.id) ? next.shift() : i.id));
+  const before = open.map((i) => i.id);
+  const order = before.map((id) => (visible.has(id) ? next.shift() : id));
   // Show it right away, then tell the server.
   const byId = new Map(open.map((i) => [i.id, i]));
   order.forEach((id, k) => { byId.get(id).position = k; });
   render();
   api(`/api/lists/${listId}/items/reorder`, { method: "POST", body: JSON.stringify({ order }) })
     .catch(() => toast("Could not save the order")).then(refresh);
+  if (message && order.some((id, k) => id !== before[k])) {
+    toast(message, { label: "Undo", run: () => applyOrder(listId, scope, before, "") });
+  }
 }
 
 // Open top-level rows as currently shown, or the siblings of a subtask.
@@ -1199,12 +1205,18 @@ function esc(s) { const d = document.createElement("div"); d.textContent = s == 
 function escAttr(s) { return esc(s).replace(/"/g, "&quot;"); }
 
 let toastTimer = null;
-function toast(msg) {
+function toast(msg, action = null) {
   const t = $("#toast");
   t.textContent = msg;
+  if (action) {
+    const b = document.createElement("button");
+    b.textContent = action.label;
+    b.onclick = () => { t.classList.add("hidden"); action.run(); };
+    t.appendChild(b);
+  }
   t.classList.remove("hidden");
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => t.classList.add("hidden"), 2600);
+  toastTimer = setTimeout(() => t.classList.add("hidden"), action ? 6000 : 2600);
 }
 
 function openSidebar() {
@@ -1314,7 +1326,7 @@ function init() {
   connectWS();
 
   if ("serviceWorker" in navigator) {
-    navigator.serviceWorker.register(BASE + "sw.js?v=14").catch(() => {});
+    navigator.serviceWorker.register(BASE + "sw.js?v=16").catch(() => {});
   }
 }
 

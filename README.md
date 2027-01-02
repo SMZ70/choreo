@@ -20,7 +20,7 @@ installing yet another app with a login.
 - Templates: save a set of items you reuse (guests, weekly clean, a recipe) and add it
   back in one go, for the day you need it
 - Live sync across every open browser (WebSocket)
-- Reordering made for phones: drag by a handle or a long press, jump to top or bottom,
+- Reordering made for phones: drag by a handle, jump to top or bottom, undo,
   sort by date, person or tag, or just tap the items in the order you want
 - Inline edit, clear completed
 - Completed items drop into their own collapsible section
